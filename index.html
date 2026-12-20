@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Time Completer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#111;--muted:#6b6b76;--accent:#e5242b;--line:#e2e2e8;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f0f12;--card:#1b1b20;--text:#f2f2f5;--muted:#9a9aa6;--line:#2c2c34}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}
+main{max-width:560px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+#clock{font-size:clamp(40px,14vw,68px);font-weight:700;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+#date{text-align:center;color:var(--muted);font-size:14px}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input[type=text],input[type=password],input[type=number]{width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--text);font-size:15px;cursor:pointer}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button.find{width:100%;margin-top:14px;padding:16px;border:0;border-radius:14px;background:var(--accent);color:#fff;font-size:19px;font-weight:700;cursor:pointer}
+button.find:disabled{opacity:.6}
+button.sm{background:none;border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:8px;font-size:13px;cursor:pointer;margin-top:8px}
+#status{font-size:13px;color:var(--muted);margin-top:8px;min-height:18px}
+.err{color:#d33}
+.snap{font-size:13px;color:var(--muted);margin-bottom:10px;text-align:center}
+.res h3{margin:0 0 8px;font-size:15px;color:var(--muted);font-weight:600}
+.res img{width:100%;border-radius:10px;display:block;aspect-ratio:16/9;object-fit:cover;background:var(--line)}
+.res .t{font-weight:600;margin:8px 0 4px}
+.res .meta{font-size:14px;color:var(--muted)}
+.res .big{font-size:20px;font-weight:700;color:var(--text)}
+.alt{font-size:13px;color:var(--muted);margin-top:8px}
+.alt a{color:var(--text)}
+.saved{display:flex;flex-wrap:wrap;gap:8px}
+.ch{display:flex;align-items:center;border:1px solid var(--line);border-radius:999px;background:var(--bg);overflow:hidden}
+.ch button{background:none;border:0;color:var(--text);font-size:15px;padding:8px 12px;cursor:pointer}
+.ch button.x{padding:8px 12px 8px 0;color:var(--muted)}
+.ch.on{border-color:var(--accent);background:var(--accent)}
+.ch.on button{color:#fff}
+.combo{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:14px}
+a{color:inherit}
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <div id="clock">--:--:--</div>
+    <div id="date"></div>
+  </div>
+
+  <div class="card">
+    <label for="key">YouTube Data API key</label>
+    <input id="key" type="password" autocomplete="off" placeholder="API key">
+    <div id="savedWrap" hidden><label>Saved channels</label><div class="saved" id="saved"></div></div>
+    <label for="chan">Channel (@handle, URL, or channel ID)</label>
+    <input id="chan" type="text" autocomplete="off" placeholder="@channelname">
+    <label>Complete the time to</label>
+    <div class="chips" id="chips"></div>
+    <label for="delay">Start delay in seconds (time to tap and load the video)</label>
+    <input id="delay" type="number" min="0" value="0" inputmode="numeric">
+    <button class="find" id="find">Find</button>
+    <div id="status"></div>
+    <button class="sm" id="refresh">Reload channel videos</button>
+  </div>
+
+  <div id="out"></div>
+</main>
+
+<script>
+(function(){
+  var $ = function(id){return document.getElementById(id)};
+  var TARGETS = [
+    {id:'min', label:'Next minute'},
+    {id:'0', label:':00', off:0},
+    {id:'15', label:':15', off:15},
+    {id:'30', label:':30', off:30},
+    {id:'45', label:':45', off:45}
+  ];
+  var state = {key:'', chan:'', delay:0, on:['0','30'], channels:[]};
+  var cache = {}; // channel id -> {title, videos:[{id,t,d,th,p}]}
+  var meta = {};
+
+  function load(){
+    try{
+      var s = JSON.parse(localStorage.getItem('tc_state')||'null');
+      if(s) state = Object.assign(state, s);
+    }catch(e){}
+    if(!Array.isArray(state.channels)) state.channels=[];
+  }
+  function save(){
+    try{ localStorage.setItem('tc_state', JSON.stringify(state)); }catch(e){}
+  }
+  function loadCache(cid){
+    if(cache[cid]) return cache[cid];
+    try{
+      var c = JSON.parse(localStorage.getItem('tc_ch_'+cid)||'null');
+      if(c){ cache[cid]=c; return c; }
+    }catch(e){}
+    return null;
+  }
+  function saveCache(cid, c){
+    cache[cid]=c;
+    try{ localStorage.setItem('tc_ch_'+cid, JSON.stringify(c)); }catch(e){}
+  }
+
+  // ---------- clock ----------
+  function pad(n){return n<10?'0'+n:''+n}
+  function fmt(d){
+    var h=d.getHours(), ap=h>=12?'PM':'AM';
+    h=h%12||12;
+    return h+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())+' '+ap;
+  }
+  function tick(){
+    var d=new Date();
+    $('clock').textContent=fmt(d);
+    $('date').textContent=d.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
+  }
+  setInterval(tick,250); tick();
+
+  // ---------- chips ----------
+  function drawChips(){
+    var box=$('chips'); box.innerHTML='';
+    TARGETS.forEach(function(t){
+      var b=document.createElement('button');
+      b.className='chip'+(state.on.indexOf(t.id)>-1?' on':'');
+      b.textContent=t.label;
+      b.onclick=function(){
+        var i=state.on.indexOf(t.id);
+        if(i>-1) state.on.splice(i,1); else state.on.push(t.id);
+        save(); drawChips();
+      };
+      box.appendChild(b);
+    });
+  }
+
+  // ---------- saved channels ----------
+  function addChannel(id, title, input){
+    var f=null;
+    state.channels.forEach(function(c){ if(c.id===id) f=c; });
+    if(f){ f.title=title; f.input=input; }
+    else state.channels.push({id:id,title:title,input:input});
+    save(); drawChannels();
+  }
+  function drawChannels(){
+    var box=$('saved');
+    $('savedWrap').hidden=!state.channels.length;
+    box.innerHTML='';
+    state.channels.forEach(function(ch){
+      var w=document.createElement('div');
+      w.className='ch'+(state.chan===ch.input?' on':'');
+      var b=document.createElement('button');
+      b.textContent=ch.title;
+      b.onclick=function(){
+        state.chan=ch.input; $('chan').value=ch.input;
+        $('out').innerHTML=''; status('');
+        save(); drawChannels();
+      };
+      var x=document.createElement('button');
+      x.className='x'; x.textContent='\u00d7'; x.title='Remove';
+      x.onclick=function(){
+        if(!confirm('Remove '+ch.title+' from saved channels?')) return;
+        state.channels=state.channels.filter(function(c){return c.id!==ch.id});
+        delete cache[ch.id];
+        try{ localStorage.removeItem('tc_ch_'+ch.id); }catch(e){}
+        save(); drawChannels();
+      };
+      w.appendChild(b); w.appendChild(x);
+      box.appendChild(w);
+    });
+  }
+
+  // ---------- helpers ----------
+  function dur(iso){
+    var m=/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(iso||'');
+    if(!m) return 0;
+    return (+m[1]||0)*86400+(+m[2]||0)*3600+(+m[3]||0)*60+(+m[4]||0);
+  }
+  function hms(s){
+    var h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60;
+    return h?h+':'+pad(m)+':'+pad(x):m+':'+pad(x);
+  }
+  function words(s){
+    var h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60, p=[];
+    if(h)p.push(h+' hr'); if(m)p.push(m+' min'); if(x||!p.length)p.push(x+' sec');
+    return p.join(' ');
+  }
+  function api(path, params){
+    var q=Object.keys(params).map(function(k){return k+'='+encodeURIComponent(params[k])}).join('&');
+    return fetch('https://www.googleapis.com/youtube/v3/'+path+'?'+q+'&key='+encodeURIComponent(state.key))
+      .then(function(r){return r.json().then(function(j){
+        if(!r.ok) throw new Error((j.error&&j.error.message)||('HTTP '+r.status));
+        return j;
+      })});
+  }
+  function status(msg, bad){
+    var s=$('status'); s.textContent=msg||''; s.className=bad?'err':'';
+  }
+
+  // ---------- channel resolve + video list ----------
+  function resolveChannel(input){
+    var v=input.trim(), p;
+    var m=/youtube\.com\/(channel\/)?(UC[\w-]{20,})/.exec(v);
+    if(m) v=m[2];
+    if(/^UC[\w-]{20,}$/.test(v)) p={part:'snippet,contentDetails',id:v};
+    else{
+      var h=/@([^\/?\s]+)/.exec(v);
+      var handle=h?h[1]:v.replace(/^@/,'');
+      p={part:'snippet,contentDetails',forHandle:'@'+handle};
+    }
+    return api('channels',p).then(function(j){
+      if(!j.items||!j.items.length) throw new Error('Channel not found');
+      var c=j.items[0];
+      return {id:c.id,title:c.snippet.title,uploads:c.contentDetails.relatedPlaylists.uploads};
+    });
+  }
+  function fetchAllIds(uploads){
+    var ids=[];
+    function page(tok){
+      var p={part:'contentDetails',playlistId:uploads,maxResults:50};
+      if(tok) p.pageToken=tok;
+      return api('playlistItems',p).then(function(j){
+        j.items.forEach(function(i){ids.push(i.contentDetails.videoId)});
+        if(j.pageInfo) meta.total=j.pageInfo.totalResults;
+        meta.listed=ids.length;
+        status('Listing videos… '+ids.length);
+        return j.nextPageToken?page(j.nextPageToken):ids;
+      });
+    }
+    return page();
+  }
+  function fetchDetails(ids){
+    var out=[], i=0;
+    function next(){
+      if(i>=ids.length) return Promise.resolve(out);
+      var chunk=ids.slice(i,i+50); i+=50;
+      return api('videos',{part:'contentDetails,snippet',id:chunk.join(','),maxResults:50}).then(function(j){
+        j.items.forEach(function(v){
+          var d=dur(v.contentDetails.duration);
+          if(d>0) out.push({id:v.id,t:v.snippet.title,d:d,p:(v.snippet.publishedAt||'').slice(0,10),th:'https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg'});
+        });
+        status('Reading lengths… '+Math.min(i,ids.length)+'/'+ids.length);
+        return next();
+      });
+    }
+    return next();
+  }
+  function getVideos(force){
+    if(!state.key) return Promise.reject(new Error('Enter your API key'));
+    if(!state.chan) return Promise.reject(new Error('Enter a channel'));
+    var cached=null;
+    try{ var ref=JSON.parse(localStorage.getItem('tc_ref_'+state.chan)||'null'); if(ref) cached=loadCache(ref); }catch(e){}
+    if(cached && !force && cached.listed!==undefined){ if(ref) addChannel(ref,cached.title,state.chan); return Promise.resolve(cached); }
+    return resolveChannel(state.chan).then(function(ch){
+      return fetchAllIds(ch.uploads).then(fetchDetails).then(function(vids){
+        var c={title:ch.title,videos:vids,total:meta.total||0,listed:meta.listed||0};
+        saveCache(ch.id,c);
+        try{ localStorage.setItem('tc_ref_'+state.chan, JSON.stringify(ch.id)); }catch(e){}
+        addChannel(ch.id,ch.title,state.chan);
+        return c;
+      });
+    });
+  }
+
+  // ---------- completer ----------
+  function nextTarget(nowSec, t){
+    // nowSec: whole seconds (epoch). returns epoch seconds of next mark strictly after now
+    var d=new Date(nowSec*1000);
+    if(t.id==='min'){
+      d.setSeconds(0,0);
+      return d.getTime()/1000+60;
+    }
+    var c=new Date(nowSec*1000);
+    c.setMinutes(t.off,0,0);
+    var cs=c.getTime()/1000;
+    if(cs<=nowSec) cs+=3600;
+    return cs;
+  }
+  function closest(videos, gap, n){
+    return videos.map(function(v){return {v:v,diff:Math.abs(v.d-gap)}})
+      .sort(function(a,b){return a.diff-b.diff||b.v.d-a.v.d}).slice(0,n);
+  }
+  function bestPair(videos, gap){
+    var a=videos.slice().sort(function(x,y){return x.d-y.d});
+    var i=0, j=a.length-1, best=null;
+    while(i<j){
+      var sum=a[i].d+a[j].d, diff=Math.abs(sum-gap);
+      if(!best||diff<best.diff) best={a:a[i],b:a[j],diff:diff,sum:sum};
+      if(sum<gap) i++; else if(sum>gap) j--; else break;
+    }
+    return best;
+  }
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+
+  function render(snapDate, nowSec, c){
+    var delay=Math.max(0,parseInt(state.delay)||0);
+    var longest=c.videos.reduce(function(m,v){return v.d>m?v.d:m},0);
+    var oldest=c.videos.reduce(function(m,v){return v.p&&(!m||v.p<m)?v.p:m},'');
+    var html='<div class="snap">Searched at '+fmt(snapDate)+(delay?' · start delay '+delay+'s':'')+' · '+esc(c.title)+' ('+c.videos.length+(c.total?' of '+c.total:'')+' videos, longest '+hms(longest)+(oldest?', oldest '+oldest:'')+')</div>';
+    if(c.total&&c.videos.length<c.total*0.9) html+='<div class="card err">Only '+c.videos.length+' of '+c.total+' uploads were loaded, so results may be far off. Tap Reload channel videos.</div>';
+    var targets=TARGETS.filter(function(t){return state.on.indexOf(t.id)>-1});
+    if(!targets.length) html+='<div class="card">Pick at least one time to complete to.</div>';
+    targets.forEach(function(t){
+      var ts=nextTarget(nowSec,t);
+      var gap=ts-nowSec-delay;
+      var label=fmt(new Date(ts*1000));
+      if(gap<=0){
+        html+='<div class="card res"><h3>To '+label+'</h3><div class="meta">Too close, the mark is within your start delay.</div></div>';
+        return;
+      }
+      var top=closest(c.videos,gap,3);
+      var b=top[0], v=b.v;
+      var ends=new Date((nowSec+delay+v.d)*1000);
+      var url='https://www.youtube.com/watch?v='+v.id;
+      html+='<div class="card res"><h3>To '+label+' · need '+words(gap)+'</h3>'+
+        '<a href="'+url+'" target="_blank" rel="noopener"><img src="'+v.th+'" alt=""></a>'+
+        '<div class="t"><a href="'+url+'" target="_blank" rel="noopener">'+esc(v.t)+'</a></div>'+
+        '<div class="big">'+hms(v.d)+'</div>'+
+        '<div class="meta">'+(b.diff===0?'Exact match':'Off by '+b.diff+'s ('+(v.d<gap?'ends early':'runs over')+')')+' · ends at '+fmt(ends)+'</div>';
+      if(top.length>1){
+        html+='<div class="alt">Also close: '+top.slice(1).map(function(o){
+          return '<a href="https://www.youtube.com/watch?v='+o.v.id+'" target="_blank" rel="noopener">'+hms(o.v.d)+'</a> ('+o.diff+'s off)';
+        }).join(' · ')+'</div>';
+      }
+      if(b.diff>10){
+        var pr=bestPair(c.videos,gap);
+        if(pr && pr.diff<b.diff){
+          var pe=new Date((nowSec+delay+pr.sum)*1000);
+          function lk(x){return '<a href="https://www.youtube.com/watch?v='+x.id+'" target="_blank" rel="noopener">'+esc(x.t)+'</a> ('+hms(x.d)+')';}
+          html+='<div class="combo"><b>Closer with two videos:</b><br>'+lk(pr.a)+'<br>+ '+lk(pr.b)+'<br>= '+hms(pr.sum)+' · '+(pr.diff===0?'exact match':'off by '+pr.diff+'s')+' · ends at '+fmt(pe)+'</div>';
+        }
+      }
+      html+='</div>';
+    });
+    $('out').innerHTML=html;
+  }
+
+  function find(){
+    // snapshot the time at the moment of pressing, whole seconds
+    var snap=new Date();
+    var nowSec=Math.floor(snap.getTime()/1000);
+    state.key=$('key').value.trim(); state.chan=$('chan').value.trim(); state.delay=$('delay').value;
+    save();
+    $('find').disabled=true; status('Working…');
+    getVideos(false).then(function(c){
+      status('');
+      render(snap,nowSec,c);
+    }).catch(function(e){ status(e.message,true); })
+      .then(function(){ $('find').disabled=false; });
+  }
+
+  $('find').onclick=find;
+  $('refresh').onclick=function(){
+    state.key=$('key').value.trim(); state.chan=$('chan').value.trim(); save();
+    $('find').disabled=true; status('Reloading…');
+    getVideos(true).then(function(c){ status('Loaded '+c.videos.length+(c.total?' of '+c.total:'')+' videos, longest '+hms(c.videos.reduce(function(m,v){return v.d>m?v.d:m},0))+'.'); })
+      .catch(function(e){ status(e.message,true); })
+      .then(function(){ $('find').disabled=false; });
+  };
+
+  load();
+  $('key').value=state.key||''; $('chan').value=state.chan||''; $('delay').value=state.delay||0;
+  $('chan').addEventListener('input',function(){ state.chan=$('chan').value.trim(); drawChannels(); });
+  drawChips(); drawChannels();
+})();
+</script>
+</body>
+</html>
